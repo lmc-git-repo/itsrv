@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\Auth;
 use PhpOffice\PhpWord\TemplateProcessor;
+use PhpOffice\PhpWord\Settings;
 
 class CPTransferSlipController extends Controller
 {
@@ -105,11 +106,15 @@ class CPTransferSlipController extends Controller
     {
         $cptransferslip->delete();
 
-        return redirect()->route('cptransferslip.index')->with('success', 'Cellphone transfer slip deleted successfully.');
+        return redirect()->route('cptransferslip.index')
+            ->with('success', 'Cellphone transfer slip deleted successfully.');
     }
 
     public function downloadWord(CPTransferSlip $cptransferslip)
     {
+        // FIX: Prevent invalid XML characters in Word documents.
+        Settings::setOutputEscapingEnabled(true);
+
         $templatePath = resource_path('templates/Company Mobile Phone Transfer Slip.docx');
 
         if (!file_exists($templatePath)) {
@@ -131,15 +136,52 @@ class CPTransferSlipController extends Controller
 
         $tempFolder = storage_path('app/temp');
 
-        if (!file_exists($tempFolder)) {
+        if (!is_dir($tempFolder)) {
             mkdir($tempFolder, 0755, true);
         }
 
         $fileName = ($cptransferslip->cp_transfer_slip_no ?? 'CP-Transfer-Slip') . '.docx';
-        $tempPath = $tempFolder . '/' . $fileName;
 
-        $templateProcessor->saveAs($tempPath);
+        // FIX: Use a unique temporary file for each download.
+        $tempPath = tempnam($tempFolder, 'CPTS_');
 
-        return response()->download($tempPath)->deleteFileAfterSend(true);
+        if ($tempPath === false) {
+            abort(500, 'Unable to create temporary Word document.');
+        }
+
+        try {
+            $templateProcessor->saveAs($tempPath);
+
+            clearstatcache(true, $tempPath);
+
+            // FIX: Remove unwanted buffered output before download.
+            while (ob_get_level() > 0) {
+                $buffer = ob_get_status();
+
+                if (!($buffer['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE)) {
+                    if ($buffer['flags'] & PHP_OUTPUT_HANDLER_CLEANABLE) {
+                        ob_clean();
+                    }
+
+                    break;
+                }
+
+                ob_end_clean();
+            }
+
+            return response()->download($tempPath, $fileName, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'Cache-Control' => 'no-store, no-cache, must-revalidate',
+                'Pragma' => 'no-cache',
+                'X-Content-Type-Options' => 'nosniff',
+            ])->deleteFileAfterSend(true);
+
+        } catch (\Throwable $e) {
+            if (file_exists($tempPath)) {
+                unlink($tempPath);
+            }
+
+            throw $e;
+        }
     }
 }
