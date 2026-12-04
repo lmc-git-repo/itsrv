@@ -259,7 +259,6 @@ class TransferSlipController extends Controller
                 $usedIds[$paragraphId] = true;
             }
 
-            // Update only the affected XML file inside the DOCX.
             if ($modified) {
                 $updatedXml = $dom->saveXML();
 

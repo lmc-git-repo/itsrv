@@ -1,4 +1,3 @@
-
 import React, { useState } from "react";
 import { Head, router } from "@inertiajs/react";
 import AuthenticatedLayout from "@/Layouts/AuthenticatedLayout";
@@ -39,6 +38,10 @@ const defaultGroups = [
     {
         name: "Databases",
         icon: "/images/tools/phpmyadmin.png",
+    },
+    {
+        name: "Email",
+        icon: "/images/tools/webmail.png",
     },
 ];
 

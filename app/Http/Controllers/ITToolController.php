@@ -19,6 +19,7 @@ class ITToolController extends Controller
         'Switches',
         'Access Points',
         'Databases',
+        'Email',
     ];
 
     private const CATEGORY_ICONS = [
@@ -30,6 +31,7 @@ class ITToolController extends Controller
         'Switches' => '/images/tools/ruijie.png',
         'Access Points' => '/images/tools/ruijie2.jpg',
         'Databases' => '/images/tools/phpmyadmin.png',
+        'Email' => '/images/tools/webmail.png',
     ];
 
     public function index()
