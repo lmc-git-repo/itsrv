@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import AuthenticatedLayout from "@/Layouts/AuthenticatedLayout";
 import { Head, usePage, router } from "@inertiajs/react";
 import CreateTicketModal from "./Create";
@@ -7,6 +7,13 @@ import EditTicketModal from "./Edit";
 import Pagination from "@/Components/Pagination";
 
 export default function TicketsIndex({ tickets = [] }) {
+    const { props, url } = usePage();
+    const { flash, users = [], auth } = props;
+
+    const urlParams = new URLSearchParams(
+        url.split("?")[1] || ""
+    );
+
     const [showCreate, setShowCreate] = useState(false);
     const [showView, setShowView] = useState(false);
     const [selectedTicket, setSelectedTicket] = useState(null);
@@ -14,13 +21,32 @@ export default function TicketsIndex({ tickets = [] }) {
     const [editTicket, setEditTicket] = useState(null);
     const [showDelete, setShowDelete] = useState(false);
     const [deleteTicket, setDeleteTicket] = useState(null);
-    const [search, setSearch] = useState("");
-    const [statusFilter, setStatusFilter] = useState("");
-    const [departmentFilter, setDepartmentFilter] = useState("");
-    const [resolvedByFilter, setResolvedByFilter] = useState("");
+
+    const [search, setSearch] = useState(
+        urlParams.get("search") || ""
+    );
+
+    const [statusFilter, setStatusFilter] = useState(
+        urlParams.get("status") || ""
+    );
+
+    const [departmentFilter, setDepartmentFilter] = useState(
+        urlParams.get("department") || ""
+    );
+
+    const [resolvedByFilter, setResolvedByFilter] = useState(
+        urlParams.get("resolved_by") || ""
+    );
+
     const [activeRowId, setActiveRowId] = useState(null);
 
-    const { flash, users = [], auth } = usePage().props;
+    const [isSearching, setIsSearching] = useState(false);
+    const [isSearchFocused, setIsSearchFocused] = useState(false);
+
+    const searchTimeoutRef = useRef(null);
+    const filterRequestRef = useRef(null);
+    const reloadRequestRef = useRef(null);
+    const requestIdRef = useRef(0);
 
     const isSuperAdmin =
         auth?.user?.role === "superadmin";
@@ -41,13 +67,49 @@ export default function TicketsIndex({ tickets = [] }) {
         "New Project", "PPC", "Purchasing", "QC", "Safety", "Sales",
     ];
 
+    // Synchronize search and filters with the current URL.
     useEffect(() => {
+        const params = new URLSearchParams(
+            url.split("?")[1] || ""
+        );
+
+        clearTimeout(searchTimeoutRef.current);
+
+        setSearch(params.get("search") || "");
+        setStatusFilter(params.get("status") || "");
+        setDepartmentFilter(params.get("department") || "");
+        setResolvedByFilter(params.get("resolved_by") || "");
+        setIsSearching(false);
+    }, [url]);
+
+    // Clean up pending search requests when leaving the page.
+    useEffect(() => {
+        return () => {
+            clearTimeout(searchTimeoutRef.current);
+
+            filterRequestRef.current?.cancel();
+            reloadRequestRef.current?.cancel();
+        };
+    }, []);
+
+    // Retain automatic ticket reload without interrupting searches.
+    useEffect(() => {
+        if (
+            showCreate ||
+            showEdit ||
+            showDelete ||
+            isSearching ||
+            isSearchFocused ||
+            search ||
+            statusFilter ||
+            departmentFilter ||
+            resolvedByFilter
+        ) {
+            return;
+        }
+
         const interval = setInterval(() => {
-            if (
-                showCreate ||
-                showEdit ||
-                showDelete
-            ) {
+            if (reloadRequestRef.current) {
                 return;
             }
 
@@ -55,15 +117,33 @@ export default function TicketsIndex({ tickets = [] }) {
                 only: ["tickets"],
                 preserveScroll: true,
                 preserveState: true,
+
+                onCancelToken: (cancelToken) => {
+                    reloadRequestRef.current = cancelToken;
+                },
+
+                onFinish: () => {
+                    reloadRequestRef.current = null;
+                },
             });
         }, 5000);
 
-        return () =>
+        return () => {
             clearInterval(interval);
+
+            reloadRequestRef.current?.cancel();
+            reloadRequestRef.current = null;
+        };
     }, [
         showCreate,
         showEdit,
         showDelete,
+        isSearching,
+        isSearchFocused,
+        search,
+        statusFilter,
+        departmentFilter,
+        resolvedByFilter,
     ]);
 
     useEffect(() => {
@@ -83,24 +163,76 @@ export default function TicketsIndex({ tickets = [] }) {
         }
     }, [tickets]);
 
-    const applyFilters = (params = {}) => {
-        router.get(
-            route("tickets.index"),
-            {
-                search,
-                status: statusFilter || null,
-                department:
-                    departmentFilter || null,
-                resolved_by:
-                    resolvedByFilter || null,
-                page: 1,
-                ...params,
-            },
-            {
-                preserveState: true,
-                replace: true,
+    const applyFilters = (params = {}, debounce = false) => {
+        clearTimeout(searchTimeoutRef.current);
+
+        const requestId = ++requestIdRef.current;
+
+        filterRequestRef.current?.cancel();
+        filterRequestRef.current = null;
+
+        reloadRequestRef.current?.cancel();
+        reloadRequestRef.current = null;
+
+        setIsSearching(true);
+
+        const filters = {
+            search,
+            status: statusFilter,
+            department: departmentFilter,
+            resolved_by: resolvedByFilter,
+            ...params,
+        };
+
+        const queryParams = {
+            page: 1,
+        };
+
+        Object.entries(filters).forEach(([key, value]) => {
+            if (
+                value !== null &&
+                value !== undefined &&
+                String(value).trim() !== ""
+            ) {
+                queryParams[key] = String(value).trim();
             }
-        );
+        });
+
+        const executeSearch = () => {
+            if (requestId !== requestIdRef.current) {
+                return;
+            }
+
+            router.get(
+                route("tickets.index"),
+                queryParams,
+                {
+                    preserveState: true,
+                    preserveScroll: true,
+                    replace: true,
+
+                    onCancelToken: (cancelToken) => {
+                        filterRequestRef.current = cancelToken;
+                    },
+
+                    onFinish: () => {
+                        if (requestId === requestIdRef.current) {
+                            filterRequestRef.current = null;
+                            setIsSearching(false);
+                        }
+                    },
+                }
+            );
+        };
+
+        if (debounce) {
+            searchTimeoutRef.current = setTimeout(
+                executeSearch,
+                400
+            );
+        } else {
+            executeSearch();
+        }
     };
 
     const getStatusBadgeClass = (status) => {
@@ -147,53 +279,9 @@ export default function TicketsIndex({ tickets = [] }) {
         );
     };
 
-    const filteredTickets =
-        ticketData.filter((t) => {
-            const keyword =
-                search.toLowerCase();
-
-            const matchesSearch =
-                t.ticket_no
-                    ?.toLowerCase()
-                    .includes(keyword) ||
-                t.employee_name
-                    ?.toLowerCase()
-                    .includes(keyword) ||
-                t.department
-                    ?.toLowerCase()
-                    .includes(keyword) ||
-                t.problem_description
-                    ?.toLowerCase()
-                    .includes(keyword) ||
-                t.status
-                    ?.toLowerCase()
-                    .includes(keyword) ||
-                t.creator?.name
-                    ?.toLowerCase()
-                    .includes(keyword);
-
-            const matchesStatus =
-                !statusFilter ||
-                t.status ===
-                    statusFilter;
-
-            const matchesDepartment =
-                !departmentFilter ||
-                t.department ===
-                    departmentFilter;
-
-            const matchesResolvedBy =
-                !resolvedByFilter ||
-                String(t.resolved_by) ===
-                    resolvedByFilter;
-
-            return (
-                matchesSearch &&
-                matchesStatus &&
-                matchesDepartment &&
-                matchesResolvedBy
-            );
-        });
+    // Use server-side filtered results directly.
+    // Prevent duplicate filtering of paginated tickets.
+    const filteredTickets = ticketData;
 
     const confirmDelete = () => {
         if (!deleteTicket) return;
@@ -260,15 +348,23 @@ export default function TicketsIndex({ tickets = [] }) {
                         type="text"
                         placeholder="Search"
                         value={search}
+                        onFocus={() => {
+                            setIsSearchFocused(true);
+                        }}
+                        onBlur={() => {
+                            setIsSearchFocused(false);
+                        }}
                         onChange={(e) => {
-                            setSearch(
-                                e.target.value
-                            );
+                            const value = e.target.value;
 
-                            applyFilters({
-                                search:
-                                    e.target.value,
-                            });
+                            setSearch(value);
+
+                            applyFilters(
+                                {
+                                    search: value,
+                                },
+                                true
+                            );
                         }}
                         className="rounded-full px-4 py-2 text-sm text-[#101E33] w-full"
                     />
